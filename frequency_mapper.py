@@ -1,13 +1,20 @@
+
+# This is to get Blender imports to work
+# 1. Use Blender Python to install dependencies in a folder
+# /Applications/Blender.app/Contents/Resources/5.0/python/bin/python3.11 -m pip install librosa --target=/Users/jonahshin/Side\ Projects/frequency-mapper/librosa --upgrade
+# 2. Then run:
+#import sys
+#sys.path.append(r"/Users/jonahshin/Side Projects/frequency-mapper/librosa")
+
+
+#packages_path = "\\Users\\jonahshin\\.local\\bin" + "\\..\\site-packages"
+#packages_path = "\\Users\\jonahshin\\Side Projects\\frequency-mapper\\librosa"
+#sys.path.insert(0, packages_path)
+
 import bpy
 import numpy as np
 import librosa
-# import pip
-# pip.main(['install', 'librosa', '--user'])
 
-import sys
-
-packages_path = "\\Users\\jonahshin\\.local\\ bin" + "\\..\\site-packages"
-sys.path.insert(0, packages_path)
 
 
 # ------------------------------------------------------------------------
@@ -39,14 +46,43 @@ class FM_Properties(bpy.types.PropertyGroup):
         subtype='FILE_PATH'
     )
 
-    # Add this new text input property
     object_count: bpy.props.IntProperty(
         name="Object Count",
         description="Number of objects to map",
         default=0
     )
 
+    multiplier: bpy.props.IntProperty(
+        name="Multiplier",
+        description="Multiplier",
+        default=0
+    )
+
+    mapLights: bpy.props.BoolProperty(
+        name="Map Emissions",
+        description="Map frequency data to light strength instead of object scale",
+        default=False
+    )
+
+    mapTransforms: bpy.props.BoolProperty(
+        name="Map Transforms",
+        description="Map frequency data to light strength instead of object scale",
+        default=False
+    )
+
     items: bpy.props.CollectionProperty(type=ObjectTransforms)
+
+# Light helper
+def set_emission_strength(obj, new_scale, frame_idx):
+    for mat in obj.data.materials:
+        if not mat or not mat.use_nodes:
+            continue
+
+        for node in mat.node_tree.nodes:
+            if node.type == 'EMISSION':
+                # Don't add to old scale -- just set it to raw new_scale
+                node.inputs["Strength"].default_value = new_scale/5
+                node.inputs["Strength"].keyframe_insert("default_value", frame=frame_idx)
 
 
 class FM_OT_ProcessAudio(bpy.types.Operator):
@@ -70,7 +106,7 @@ class FM_OT_ProcessAudio(bpy.types.Operator):
                 context.scene.sequence_editor_create()
 
             sequencer = context.scene.sequence_editor
-            sequencer.sequences.new_sound(
+            sequencer.strips.new_sound(
                 name=filename.split(".")[0],  # Name without extension
                 filepath=filepath,
                 channel=1,
@@ -105,43 +141,40 @@ class FM_OT_ProcessAudio(bpy.types.Operator):
 
             obj = bpy.data.objects[props.items[i].obj_name]
 
-            # TEMP!!!########################################################################
-            # bpy.ops.mesh.primitive_cube_add()
-            # cube = bpy.context.active_object
-            # cube.name = str(i)
-            # cube.location = (i*2, 0.0, 0.0)
-            #################################################################################
-
             objects.append(obj)
             objects[-1].animation_data_clear()
             object_og_scales.append(obj.scale.copy())
             object_transforms.append(props.items[i].obj_value)
 
-        # print(f"\n\n\n{object_transforms}\n\n\n")
-
         epsilon = 1e-6  # for log adjustment
         for i in range(arr_len):
             for j, obj in enumerate(objects):
+
                 # Apply log scaling
                 amp = arr[0][i][j]
                 log_amp = np.log1p(amp + epsilon)  # log(1 + x)
                 new_scale = log_amp * 5.0
 
-                # Apply transforms
-                x = object_og_scales[j][0]
-                y = object_og_scales[j][1]
-                z = object_og_scales[j][2]
+                if props.mapLights:
+                    # Apply emission changes
+                    set_emission_strength(obj, new_scale, frames[i])
 
-                for transform in object_transforms[j]:
-                    if transform == "scale_x":
-                        x += new_scale
-                    if transform == "scale_y":
-                        y += new_scale
-                    if transform == "scale_z":
-                        z += new_scale
+                if props.mapTransforms:
+                    # Apply transforms
+                    x = object_og_scales[j][0]
+                    y = object_og_scales[j][1]
+                    z = object_og_scales[j][2]
 
-                obj.scale = (x, y, z)
-                obj.keyframe_insert(data_path="scale", frame=frames[i])
+                    for transform in object_transforms[j]:
+                        if transform == "scale_x":
+                            x += new_scale
+                        if transform == "scale_y":
+                            y += new_scale
+                        if transform == "scale_z":
+                            z += new_scale
+
+                    obj.scale = (x, y, z)
+                    obj.keyframe_insert(data_path="scale", frame=frames[i])
 
         print(f"[DEBUG] Audio processing would happen here: {filepath}")
 
@@ -183,6 +216,10 @@ class FM_PT_MainPanel(bpy.types.Panel):
 
         # Object count
         layout.prop(props, "object_count")
+
+        layout.prop(props, "mapLights")
+
+        layout.prop(props, "mapTransforms")
 
         layout.operator("fm.sync_object_count", text="Sync Object Count")
 
@@ -288,7 +325,6 @@ def mp3_to_numpy_librosa(filepath):
     """
 
     try:
-        import librosa
 
         # Load as numpy array (mono by default)
         audio_array, sample_rate = librosa.load(filepath, sr=None, dtype=np.float32)
